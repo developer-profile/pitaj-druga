@@ -1,0 +1,8 @@
+---
+# drug.rs — AI assistant setup
+# Run: ansible-playbook -i inventory.ini site.yml
+- import_playbook: plays/1_backup.yml
+- import_playbook: plays/2_ollama.yml
+- import_playbook: plays/3_nginx.yml
+- import_playbook: plays/4_flutter.yml
+- import_playbook: plays/5_fastapi_gateway.yml

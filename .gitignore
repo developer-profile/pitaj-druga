@@ -1,0 +1,29 @@
+# Ansible deployment logs (contain real server output and hostnames)
+ansible-*.log
+*.log
+
+# Environment files with secrets
+.env
+*.env
+.env.*
+
+# Internal AI session history and task scratchpads
+q-dev-chat-*.md
+cline-task-md
+
+# Python / virtualenv
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+
+# Flutter build output (built on server, not committed)
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# OS artifacts
+.DS_Store
+Thumbs.db

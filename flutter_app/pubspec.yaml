@@ -1,0 +1,18 @@
+name: ai_assistant
+description: AI Assistant for drug.rs — Mistral 7B via Ollama
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.0
+  flutter_markdown: ^0.7.3
+  flutter_secure_storage: ^9.0.0
+  shared_preferences: ^2.2.0
+
+flutter:
+  uses-material-design: true

@@ -1,0 +1,88 @@
+---
+# Play 2 — Install Ollama + Mistral 7B Q4_K_M, bind to localhost only
+- name: Install Ollama and pull Mistral model
+  hosts: vps
+  become: yes
+  vars:
+    ollama_model: "mistral:7b-instruct-q4_K_M"
+    ollama_host: "127.0.0.1:11434"
+
+  tasks:
+    - name: Check if ollama is already installed
+      stat:
+        path: /usr/local/bin/ollama
+      register: ollama_bin
+
+    - name: Install ollama
+      shell: curl -fsSL https://ollama.com/install.sh | sh
+      args:
+        creates: /usr/local/bin/ollama
+      when: not ollama_bin.stat.exists
+
+    - name: Ensure ollama systemd override dir exists
+      file:
+        path: /etc/systemd/system/ollama.service.d
+        state: directory
+
+    - name: Configure ollama to bind localhost only
+      copy:
+        dest: /etc/systemd/system/ollama.service.d/override.conf
+        content: |
+          [Service]
+          Environment="OLLAMA_HOST=127.0.0.1:11434"
+      notify: reload and restart ollama
+
+    - name: Enable and start ollama
+      systemd:
+        name: ollama
+        enabled: yes
+        state: started
+        daemon_reload: yes
+
+    - name: Wait for ollama to be ready
+      wait_for:
+        host: 127.0.0.1
+        port: 11434
+        timeout: 30
+
+    - name: Check if model already pulled
+      shell: ollama list | grep -q "mistral"
+      register: model_check
+      failed_when: false
+      changed_when: false
+
+    - name: Pull Mistral 7B Q4_K_M model
+      shell: ollama pull {{ ollama_model }}
+      when: model_check.rc != 0
+      async: 1800
+      poll: 30
+
+    - name: Verify ollama responds on localhost
+      uri:
+        url: http://127.0.0.1:11434/api/tags
+        return_content: yes
+      register: ollama_check
+
+    - name: Assert ollama is running and model is available
+      assert:
+        that:
+          - ollama_check.status == 200
+          - "'mistral' in ollama_check.content"
+        msg: "Ollama is not running or model not found"
+
+    - name: Verify ollama is NOT listening on public interface
+      shell: ss -tlnp | grep 11434
+      register: ollama_ports
+      changed_when: false
+
+    - name: Assert ollama only on localhost
+      assert:
+        that: "'0.0.0.0:11434' not in ollama_ports.stdout"
+        msg: "WARNING: Ollama is exposed on all interfaces!"
+
+  handlers:
+    - name: reload and restart ollama
+      systemd:
+        name: ollama
+        state: restarted
+        daemon_reload: yes

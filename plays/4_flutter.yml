@@ -1,0 +1,149 @@
+---
+# Play 4 — Install Flutter on server, build web app, deploy to webroot
+- name: Build and deploy Flutter web app
+  hosts: vps
+  become: yes
+  vars:
+    webroot: /var/www/drug.rs
+    flutter_dir: /opt/flutter
+    app_src: /opt/drug-flutter-app
+    flutter_bin: /opt/flutter/bin/flutter
+
+  tasks:
+    - name: Install Flutter dependencies
+      apt:
+        name:
+          - curl
+          - git
+          - unzip
+          - xz-utils
+          - zip
+          - libglu1-mesa
+          - clang
+          - cmake
+          - ninja-build
+          - pkg-config
+          - libgtk-3-dev
+        state: present
+        update_cache: yes
+
+    - name: Check if Flutter is already installed
+      stat:
+        path: "{{ flutter_bin }}"
+      register: flutter_stat
+
+    - name: Clone Flutter stable
+      git:
+        repo: https://github.com/flutter/flutter.git
+        dest: "{{ flutter_dir }}"
+        version: stable
+        depth: 1
+      when: not flutter_stat.stat.exists
+
+    - name: Pre-cache Flutter web artifacts
+      shell: "{{ flutter_bin }} precache --web"
+      environment:
+        PATH: "{{ flutter_dir }}/bin:{{ ansible_env.PATH }}"
+        FLUTTER_ROOT: "{{ flutter_dir }}"
+      changed_when: false
+
+    - name: Copy Flutter app source to server
+      copy:
+        src: "{{ playbook_dir }}/../flutter_app/"
+        dest: "{{ app_src }}/"
+        mode: preserve
+
+    - name: Enable web platform for the project
+      shell: "{{ flutter_bin }} create . --platforms web"
+      args:
+        chdir: "{{ app_src }}"
+        creates: "{{ app_src }}/web/index.html"
+      environment:
+        PATH: "{{ flutter_dir }}/bin:{{ ansible_env.PATH }}"
+        FLUTTER_ROOT: "{{ flutter_dir }}"
+        HOME: /root
+        FLUTTER_SUPPRESS_ANALYTICS: "true"
+
+    - name: Flutter pub get
+      shell: "{{ flutter_bin }} pub get"
+      args:
+        chdir: "{{ app_src }}"
+      environment:
+        PATH: "{{ flutter_dir }}/bin:{{ ansible_env.PATH }}"
+        FLUTTER_ROOT: "{{ flutter_dir }}"
+        HOME: /root
+
+    - name: Build Flutter web release
+      shell: "{{ flutter_bin }} build web --release --dart-define=FLUTTER_WEB_CANVASKIT_URL=/canvaskit/"
+      args:
+        chdir: "{{ app_src }}"
+      environment:
+        PATH: "{{ flutter_dir }}/bin:{{ ansible_env.PATH }}"
+        FLUTTER_ROOT: "{{ flutter_dir }}"
+        HOME: /root
+        FLUTTER_ALREADY_LOCKED: "true"
+
+    - name: Deploy build to webroot
+      shell: |
+        rm -rf {{ webroot }}/*
+        cp -a {{ app_src }}/build/web/. {{ webroot }}/
+        # Fix flutter_bootstrap.js:
+        #  1. Remove empty {} build entries (known Flutter 3.x build artefact)
+        #  2. Set renderer to "canvaskit" (correct for dart2js builds; "html" was removed in Flutter 3.22+)
+        #  3. Set useLocalCanvasKit: true so canvaskit is never fetched from gstatic CDN
+        #  4. Inject canvasKitBaseUrl into the loader.load() config
+        python3 << 'PYEOF'
+        import re, json
+        path = '{{ webroot }}/flutter_bootstrap.js'
+        with open(path) as f:
+            c = f.read()
+
+        def fix_buildconfig(m):
+            d = json.loads(m.group(1))
+            d['builds'] = [b for b in d['builds'] if b.get('compileTarget')]
+            for b in d['builds']:
+                if b.get('compileTarget') == 'dart2js':
+                    b['renderer'] = 'canvaskit'
+            d['useLocalCanvasKit'] = True
+            return '_flutter.buildConfig = ' + json.dumps(d) + ';'
+
+        c = re.sub(r'_flutter\.buildConfig = ({.*?});', fix_buildconfig, c, flags=re.DOTALL)
+
+        # Inject canvasKitBaseUrl into loader.load() unless the config block is already there
+        if not re.search(r'_flutter\.loader\.load\([^)]*canvasKitBaseUrl', c, re.DOTALL):
+            c = re.sub(
+                r'(_flutter\.loader\.load\(\{)',
+                r'\1\n  config: {\n    canvasKitBaseUrl: "/canvaskit/"\n  },',
+                c
+            )
+
+        with open(path, 'w') as f:
+            f.write(c)
+        PYEOF
+
+    - name: Set correct permissions on webroot
+      file:
+        path: "{{ webroot }}"
+        owner: www-data
+        group: www-data
+        recurse: yes
+
+    - name: Verify index.html is deployed
+      stat:
+        path: "{{ webroot }}/index.html"
+      register: index_stat
+
+    - name: Assert Flutter app is deployed
+      assert:
+        that: index_stat.stat.exists
+        msg: "Flutter index.html not found after build and deploy"
+
+    - name: Check for gstatic canvaskit URLs in deployed JS
+      shell: grep -c 'gstatic.com/flutter-canvaskit' {{ webroot }}/main.dart.js || true
+      register: gstatic_check
+      changed_when: false
+
+    - name: Assert canvaskit is served locally
+      assert:
+        that: gstatic_check.stdout | int == 0
+        msg: "main.dart.js still references gstatic canvaskit CDN — rebuild with correct --dart-define"

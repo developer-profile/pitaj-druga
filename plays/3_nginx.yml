@@ -1,0 +1,118 @@
+---
+# Play 3 — Configure nginx for drug.rs (Flutter web app + API proxy to gateway)
+- name: Configure nginx for drug.rs
+  hosts: vps
+  become: yes
+  vars:
+    domain: drug.rs
+    webroot: /var/www/drug.rs
+    gateway_port: 8765
+
+  tasks:
+    - name: Create webroot
+      file:
+        path: "{{ webroot }}"
+        state: directory
+        mode: '0755'
+
+    - name: Write nginx config for drug.rs
+      copy:
+        dest: /etc/nginx/sites-available/{{ domain }}
+        content: |
+          server {
+              listen 80;
+              server_name {{ domain }} www.{{ domain }};
+              return 301 https://$host$request_uri;
+          }
+
+          server {
+              listen 443 ssl;
+              server_name {{ domain }} www.{{ domain }};
+
+              ssl_certificate /etc/letsencrypt/live/{{ domain }}/fullchain.pem;
+              ssl_certificate_key /etc/letsencrypt/live/{{ domain }}/privkey.pem;
+              include /etc/letsencrypt/options-ssl-nginx.conf;
+              ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+              root {{ webroot }};
+              index index.html;
+
+              # Flutter entry points — always fetch fresh (not content-hashed by Flutter)
+              location ~* ^/(index\.html|flutter_bootstrap\.js|flutter_service_worker\.js|flutter\.js|main\.dart\.js|manifest\.json)$ {
+                  add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+                  try_files $uri =404;
+              }
+
+              # Hashed build assets — immutable long-term cache
+              location ~* \.(js|wasm|otf|png|ico)$ {
+                  add_header Cache-Control "public, max-age=31536000, immutable" always;
+                  try_files $uri =404;
+              }
+
+              # Auth / Chat / Tags API gateway (JWT auth handled by FastAPI)
+              location ~ ^/(auth|chat|tags) {
+                  add_header Access-Control-Allow-Origin 'https://{{ domain }}' always;
+                  add_header Access-Control-Allow-Methods 'POST, GET, OPTIONS' always;
+                  add_header Access-Control-Allow-Headers 'Authorization, Content-Type' always;
+
+                  client_max_body_size 1m;
+                  limit_req zone=api burst=20 nodelay;
+                  proxy_http_version 1.1;
+                  proxy_pass http://127.0.0.1:{{ gateway_port }};
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header Connection '';
+                  proxy_read_timeout 120s;
+                  proxy_buffering off;
+              }
+
+              # Flutter web — SPA routing fallback
+              location / {
+                  try_files $uri $uri/ /index.html;
+              }
+          }
+      notify: reload nginx
+
+    - name: Add rate limit zone to nginx.conf (if missing)
+      lineinfile:
+        path: /etc/nginx/nginx.conf
+        insertafter: "http {"
+        line: "    limit_req_zone $binary_remote_addr zone=api:10m rate=10r/m;"
+        regexp: "limit_req_zone.*zone=api"
+      notify: reload nginx
+
+    - name: Enable site
+      file:
+        src: /etc/nginx/sites-available/{{ domain }}
+        dest: /etc/nginx/sites-enabled/{{ domain }}
+        state: link
+
+    - name: Obtain SSL cert (skip if exists)
+      shell: >
+        certbot --nginx -d {{ domain }} -d www.{{ domain }}
+        --non-interactive --agree-tos
+        --email admin@{{ domain }} --redirect
+      args:
+        creates: /etc/letsencrypt/live/{{ domain }}/fullchain.pem
+
+    - name: Test nginx config
+      command: nginx -t
+      changed_when: false
+
+    - name: Verify drug.rs responds over HTTPS
+      uri:
+        url: https://{{ domain }}
+        validate_certs: yes
+        status_code: [200, 301, 302, 403]
+      register: site_check
+
+    - name: Assert site is reachable
+      assert:
+        that: site_check.status in [200, 301, 302, 403]
+        msg: "drug.rs is not reachable over HTTPS"
+
+  handlers:
+    - name: reload nginx
+      systemd:
+        name: nginx
+        state: reloaded

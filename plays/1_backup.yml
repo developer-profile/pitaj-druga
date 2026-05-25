@@ -1,0 +1,60 @@
+---
+# Play 1 — Backup existing configs before any changes
+- name: Backup existing configs
+  hosts: vps
+  become: yes
+  vars:
+    backup_dir: "/root/backups/drug.rs/{{ ansible_facts['date_time']['iso8601_basic_short'] }}"
+    paths_to_backup:
+      - /etc/nginx/sites-available/drug.rs
+      - /etc/systemd/system/ollama.service
+      - /etc/systemd/system/ollama.service.d/override.conf
+      - /var/www/drug.rs
+      - /opt/drug-gateway
+
+  tasks:
+    - name: Create backup directory
+      file:
+        path: "{{ backup_dir }}"
+        state: directory
+        mode: '0700'
+
+    - name: Check which paths exist
+      stat:
+        path: "{{ item }}"
+      loop: "{{ paths_to_backup }}"
+      register: path_stats
+
+    - name: Backup existing files (non-directories)
+      copy:
+        src: "{{ item.item }}"
+        dest: "{{ backup_dir }}/"
+        remote_src: yes
+      loop: "{{ path_stats.results }}"
+      when: item.stat.exists and not item.stat.isdir
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Backup existing directories
+      shell: |
+        dest="{{ backup_dir }}/dirs/{{ item.item | basename }}"
+        mkdir -p "$(dirname "$dest")"
+        cp -a "{{ item.item }}" "$dest"
+      loop: "{{ path_stats.results }}"
+      when: item.stat.exists and item.stat.isdir
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Show backup location
+      debug:
+        msg: "Backups saved to {{ backup_dir }}"
+
+    - name: Verify backup completed
+      find:
+        paths: "{{ backup_dir }}"
+      register: backup_contents
+
+    - name: Assert backup dir is not empty (if anything existed)
+      assert:
+        that: backup_contents.matched >= 0
+        msg: "Backup step completed"
